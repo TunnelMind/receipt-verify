@@ -51,7 +51,7 @@ import {
   V2ReadUnavailable,
   type V2SignedTreeHead,
 } from './log-v2.js';
-import { PINNED_V2_LOGS, type V2LogPins, type V2StatementKey } from './pinned-v2.js';
+import { productionV2Refusal, type V2LogPins, type V2StatementKey } from './pinned-v2.js';
 import { checkStatement, statementId, CTY_RECEIPT } from './statement.js';
 import { checkTestProfile, TEST_PROFILE_EXCLUSIVE, type TestProfile } from './profile.js';
 import { leafHash, bytesEqual } from './merkle.js';
@@ -299,7 +299,7 @@ export async function verifyReceiptJson(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const error = msg.startsWith('duplicate key "') ? msg : `receipt JSON: ${msg}`;
-    return { valid: false, errors: [error], warnings: [], log: { status: 'not_checked' } };
+    return { valid: false, errors: [error], warnings: [], log: { status: 'not_checked' }, profile: opts.testProfile !== undefined ? 'test' : 'production' };
   }
   return verifyReceipt(parsed as unknown as Receipt, opts);
 }
@@ -322,7 +322,7 @@ export async function verifyReceipt(
     return await verifyReceiptUnguarded(receipt, opts);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    return { valid: false, errors: [`receipt could not be checked: ${msg}`], warnings: [], log: { status: 'not_checked' } };
+    return { valid: false, errors: [`receipt could not be checked: ${msg}`], warnings: [], log: { status: 'not_checked' }, profile: opts?.testProfile !== undefined ? 'test' : 'production' };
   }
 }
 
@@ -606,7 +606,7 @@ async function verifyReceiptUnguarded(
         if ((kind === 'pending' || kind === 'absent') && opts.v2Lookup === true) {
           // Q12 condition 5: a v1 `pending` or `absent` moves on to v2, and
           // is never reported as a wait on its own.
-          const v2 = await lookupReceiptInV2(receipt, signingKey, profile ? profile.v2 : PINNED_V2_LOGS.production, kind, opts.fetcher);
+          const v2 = await lookupReceiptInV2(receipt, signingKey, profile ? profile.v2 : ACTIVE_PINS.v2.production, !profile, kind, opts.fetcher);
           out.log = v2.log;
           for (const e of v2.errors) errors.push(`log inclusion: ${e}`);
           if (v2.log.status !== 'included' && v2.errors.length === 0) errors.push(`log inclusion: ${kind} in v1 (${msg}) and in v2`);
@@ -664,14 +664,13 @@ function statementBytesFromB64(v: unknown): Uint8Array | null {
  *  has it and it proves → included; v2 404 → v1's status; v2 204 →
  *  pending; v2 unreachable or anything failing → an error. */
 async function lookupReceiptInV2(
-  receipt: Receipt, signingKey: SigningKeyEntry | null, pins: V2LogPins, v1Kind: 'pending' | 'absent', fetcher?: typeof fetch,
+  receipt: Receipt, signingKey: SigningKeyEntry | null, pins: V2LogPins, isProduction: boolean, v1Kind: 'pending' | 'absent', fetcher?: typeof fetch,
 ): Promise<{ log: VerifyResult['log']; errors: string[] }> {
   const fail = (status: LogStatus, e: string) => ({ log: { status }, errors: [e] });
   const why = checkV2Pins(pins);
   if (why) return fail(v1Kind, `v2 lookup: ${why}`);
-  if (pins.log_keys.length === 0) {
-    return fail(v1Kind, `log_not_pinned: v2 lookup: ${pins.log_id} has no pinned log key in this release (ADR-052 G5 check 1 pins it)`);
-  }
+  const refusal = isProduction ? productionV2Refusal(pins) : (pins.log_keys.length === 0 ? `log_not_pinned: ${pins.log_id} has no pinned log key` : null);
+  if (refusal) return fail(v1Kind, refusal.replace(/^(\w+): /, '$1: v2 lookup: '));
   if (!signingKey) return fail(v1Kind, 'v2 lookup: no signing key');
   // The iss this key is bound to, from the pins, never from the receipt.
   const key: V2StatementKey | undefined = pins.statement_keys.find((k) => k.key_id === signingKey.key_id && k.cty === CTY_RECEIPT
@@ -772,7 +771,9 @@ export async function verifyStatement(bytes: Uint8Array, opts: StatementVerifyOp
   } catch (e) {
     out.errors.push(`statement could not be checked: ${(e as Error).message}`);
   }
-  out.valid = out.errors.length === 0 && out.profile !== 'test';
+  // Only the production profile can be valid: a staging or test proof
+  // reports every check, but a caller reading only `valid` cannot accept it.
+  out.valid = out.errors.length === 0 && out.profile === 'production';
   return out;
 }
 
@@ -791,11 +792,11 @@ async function verifyStatementUnguarded(bytes: Uint8Array, opts: StatementVerify
     warnings.push(`TEST profile ${profile.name}: valid is never true under a test profile`);
     pins = profile.v2;
   } else if (opts.log === undefined || opts.log === 'production') {
-    pins = PINNED_V2_LOGS.production;
+    pins = ACTIVE_PINS.v2.production;
   } else if (opts.log === 'staging') {
     out.profile = 'staging';
-    pins = PINNED_V2_LOGS.staging;
-    warnings.push(`staging log ${pins.log_id}: not a production proof`);
+    pins = ACTIVE_PINS.v2.staging;
+    warnings.push(`staging log ${pins.log_id}: not a production proof; valid is never true for staging`);
   } else {
     errors.push(`log: unknown value ${String(opts.log)} (production or staging)`);
     return;
@@ -803,10 +804,9 @@ async function verifyStatementUnguarded(bytes: Uint8Array, opts: StatementVerify
   out.log.log_id = pins.log_id;
   const bad = checkV2Pins(pins);
   if (bad) { errors.push(bad); return; }
-  if (pins.log_keys.length === 0 || pins.statement_keys.length === 0) {
-    errors.push(`log_not_pinned: ${pins.log_id} has no pinned keys in this release (ADR-052 G5 check 1 pins them); nothing was checked or fetched`);
-    return;
-  }
+  const refusal = out.profile === 'production' ? productionV2Refusal(pins)
+    : (pins.log_keys.length === 0 || pins.statement_keys.length === 0 ? `log_not_pinned: ${pins.log_id} has no pinned keys` : null);
+  if (refusal) { errors.push(`${refusal}; nothing was checked or fetched`); return; }
 
   let payload: Uint8Array | undefined;
   if (opts.receipt !== undefined) {
@@ -972,7 +972,7 @@ export {
   MAX_V2_READ_BYTES,
 } from './log-v2.js';
 export type { V2SignedTreeHead, V2InclusionProof, V2SthResult, V2InclusionResult, V2LookupQuery } from './log-v2.js';
-export { PINNED_V2_LOGS, V2_PRODUCTION_LOG_ID, V2_STAGING_LOG_ID } from './pinned-v2.js';
+export { PINNED_V2_LOGS, V2_PRODUCTION_LOG_ID, V2_STAGING_LOG_ID, V2_PRODUCTION_PRECONDITIONS } from './pinned-v2.js';
 export type { V2LogPins, V2LogKey, V2StatementKey } from './pinned-v2.js';
 export {
   parseStatement,

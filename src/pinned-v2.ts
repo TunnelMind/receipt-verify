@@ -61,6 +61,35 @@ export interface V2LogPins {
 }
 
 export const V2_PRODUCTION_LOG_ID = 'tunnelmind-receipts-log-v2';
+
+/** What ADR-052 asks of a verifier before it may prove against the
+ *  production v2 log, and whether this release has it. A PRECONDITION OF
+ *  THE G5 CHECK-1 PIN PR: production pins stay empty until every flag is
+ *  true, each set by the change that builds it. A production pin added
+ *  while one is false is refused at run time (`v2_preconditions_unmet`)
+ *  and fails test/v2-cose.test.mjs.
+ *    landmarks   D7: pinned landmarks per log, the freeze mark, the ceiling,
+ *                `pins_invalid`; D8 rule 1 needs a v1 landmark to accept v2
+ *    includedBy  D7 / Q12 condition 3: `includedBy` on the v2 proof
+ *    d11Dating   D11 layer 1: date a statement by its earliest covering
+ *                head (the lookup checks that head, nothing uses its date)
+ *    d8Link      D8 rules 2 and 3: the link statement at leaf 0, its keys
+ *                checked equal to the pins, `log_not_pinned` for log n+1 */
+export const V2_PRODUCTION_PRECONDITIONS: Readonly<Record<'landmarks' | 'includedBy' | 'd11Dating' | 'd8Link', boolean>> = Object.freeze({
+  landmarks: false,
+  includedBy: false,
+  d11Dating: false,
+  d8Link: false,
+});
+
+/** null when production v2 pins may be used, else why not. */
+export function productionV2Refusal(pins: { log_keys: readonly unknown[]; statement_keys: readonly unknown[] }): string | null {
+  if (pins.log_keys.length === 0 || pins.statement_keys.length === 0) {
+    return 'log_not_pinned: tunnelmind-receipts-log-v2 has no pinned keys in this release (ADR-052 G5 check 1 pins them)';
+  }
+  const missing = Object.entries(V2_PRODUCTION_PRECONDITIONS).filter(([, v]) => !v).map(([k]) => k);
+  return missing.length > 0 ? `v2_preconditions_unmet: production v2 pins need ${missing.join(', ')} first` : null;
+}
 export const V2_STAGING_LOG_ID = 'tunnelmind-log-v2-staging';
 
 function deepFreeze<T>(o: T): T {

@@ -11,6 +11,14 @@
 // origin, each key's publication time (D11). They join the profile with the
 // code that checks them.
 //
+// Precondition (Fable review of #10, item 6): this release has no landmarks,
+// no `includedBy` on v2, no D11 dating and no D8 link, so a test profile
+// exercises only the statement, head, inclusion and lookup paths, and the
+// PRODUCTION v2 pins stay empty until those are built
+// (pinned-v2.ts V2_PRODUCTION_PRECONDITIONS; the G5 check-1 pin PR sets
+// them, and a production pin added before then is refused and fails the
+// tests).
+//
 // Never mixed (checked here): the test logs' ids are
 // tunnelmind-receipts-log-test-v<n>, and no key in the profile may equal a
 // key pinned for production or staging, in either direction of use.
