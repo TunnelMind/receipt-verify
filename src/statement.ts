@@ -58,15 +58,18 @@ export interface ParsedStatement {
   signature: Uint8Array;
 }
 
+type ParseResult = { ok: true; st: ParsedStatement } | { ok: false; reason: string };
+
 /** P1. Decode and shape-check one statement; `payload` is null when
- *  detached. Returns the reason on refusal. `decodeFn` is for tests only:
- *  the strict decoder already refuses every non-deterministic form it knows,
- *  so the two re-encode checks below are a second guard, and a test passes
- *  a laxer decoder to show that they catch what it lets through. */
-export function parseStatement(
-  bytes: Uint8Array,
-  decodeFn: typeof decode = decode,
-): { ok: true; st: ParsedStatement } | { ok: false; reason: string } {
+ *  detached. Returns the reason on refusal. Takes exactly one argument
+ *  (a second one, as `statements.map(parseStatement)` passes, is ignored). */
+export const parseStatement = (bytes: Uint8Array): ParseResult => parseStatementWith(bytes, decode);
+
+/** parseStatement with the decoder given. TESTS ONLY, not exported from the
+ *  package: the strict decoder already refuses every non-deterministic form
+ *  it knows, so the two re-encode checks below are a second guard, and a
+ *  test passes a laxer decoder to show they catch what it lets through. */
+export function parseStatementWith(bytes: Uint8Array, decodeFn: typeof decode): ParseResult {
   const no = (r: string) => ({ ok: false as const, reason: `malformed_cose: ${r}` });
   if (!(bytes instanceof Uint8Array)) return no('not bytes');
   if (bytes.length > MAX_STATEMENT_BYTES) return no(`over ${MAX_STATEMENT_BYTES} bytes`);

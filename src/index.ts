@@ -23,7 +23,7 @@ import {
   keyUsableAt,
   type AttestationStrength,
 } from './keys.js';
-import { ACTIVE_PINS } from './active-pins.js';
+import { activePins } from './active-pins.js';
 import { b64ToBytes, signatureBytes, toAB } from './bytes.js';
 import {
   fetchRevocations,
@@ -349,8 +349,9 @@ async function verifyReceiptUnguarded(
     if (why) { errors.push(why); return out; }
     warnings.push(`TEST profile ${profile.name}: valid is never true under a test profile`);
   }
-  const pinnedBundle: KeyBundle = profile ? profile.bundle : ACTIVE_PINS.bundle;
-  const pinnedLogKeys: LogKeyDoc = profile ? profile.v1.log_keys : ACTIVE_PINS.logKeys;
+  const active = activePins();
+  const pinnedBundle: KeyBundle = profile ? profile.bundle : active.bundle;
+  const pinnedLogKeys: LogKeyDoc = profile ? profile.v1.log_keys : active.logKeys;
   const logProofUrl = profile ? profile.v1.proof_url : opts.logProofUrl;
 
   if (!receipt || typeof receipt !== 'object') {
@@ -606,7 +607,7 @@ async function verifyReceiptUnguarded(
         if ((kind === 'pending' || kind === 'absent') && opts.v2Lookup === true) {
           // Q12 condition 5: a v1 `pending` or `absent` moves on to v2, and
           // is never reported as a wait on its own.
-          const v2 = await lookupReceiptInV2(receipt, signingKey, profile ? profile.v2 : ACTIVE_PINS.v2.production, !profile, kind, opts.fetcher);
+          const v2 = await lookupReceiptInV2(receipt, signingKey, profile ? profile.v2 : active.v2.production, !profile, kind, opts.fetcher);
           out.log = v2.log;
           for (const e of v2.errors) errors.push(`log inclusion: ${e}`);
           if (v2.log.status !== 'included' && v2.errors.length === 0) errors.push(`log inclusion: ${kind} in v1 (${msg}) and in v2`);
@@ -780,6 +781,7 @@ export async function verifyStatement(bytes: Uint8Array, opts: StatementVerifyOp
 async function verifyStatementUnguarded(bytes: Uint8Array, opts: StatementVerifyOptions, out: StatementVerifyResult): Promise<void> {
   const { errors, warnings } = out;
   let pins: V2LogPins;
+  const active = activePins();
   const profile = opts.testProfile;
   if (profile !== undefined) {
     out.profile = 'test';
@@ -792,10 +794,10 @@ async function verifyStatementUnguarded(bytes: Uint8Array, opts: StatementVerify
     warnings.push(`TEST profile ${profile.name}: valid is never true under a test profile`);
     pins = profile.v2;
   } else if (opts.log === undefined || opts.log === 'production') {
-    pins = ACTIVE_PINS.v2.production;
+    pins = active.v2.production;
   } else if (opts.log === 'staging') {
     out.profile = 'staging';
-    pins = ACTIVE_PINS.v2.staging;
+    pins = active.v2.staging;
     warnings.push(`staging log ${pins.log_id}: not a production proof; valid is never true for staging`);
   } else {
     errors.push(`log: unknown value ${String(opts.log)} (production or staging)`);
@@ -827,7 +829,7 @@ async function verifyStatementUnguarded(bytes: Uint8Array, opts: StatementVerify
   // below, so v1 inclusion is off for this call.
   if (c.receipt && c.key) {
     const k = c.key;
-    const bundleKeys = (profile ? profile.bundle : ACTIVE_PINS.bundle).keys;
+    const bundleKeys = (profile ? profile.bundle : active.bundle).keys;
     const known = bundleKeys.find((b) => b && b.key_id === k.key_id && sameB64Key(b.public_key, k.public_key));
     const entry: SigningKeyEntry = known ?? {
       key_id: k.key_id, algorithm: 'Ed25519', public_key: k.public_key, status: 'active',

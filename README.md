@@ -374,8 +374,10 @@ only `valid` can never accept a staging or test proof. As production is
 unpinned, no v2 result is `valid: true` in this release.
 
 **Precondition of the G5 check-1 pin PR.** This release has no landmarks,
-no `includedBy` on v2, no D11 dating and no D8 link. The production v2 pins
-stay empty until all four are built: `V2_PRODUCTION_PRECONDITIONS` records
+no `includedBy` on v2, no D11 dating and no D8 link, and its test suite
+can still swap the (deep-frozen) pins in-process through an internal module
+that the package exports do not reach. The production v2 pins stay empty
+until all five are closed: `V2_PRODUCTION_PRECONDITIONS` records
 each as `false`, a production pin set is refused at run time while any is
 false (`v2_preconditions_unmet`), and a test fails if a production pin is
 added first.

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { verifyReceipt, canonicalizeBytes, PINNED_KEY_BUNDLE, PINNED_LOG_KEYS } from '../dist/index.js';
-import { ACTIVE_PINS } from '../dist/active-pins.js';
+import { _replaceActivePinsForTests, _restoreActivePinsForTests } from '../dist/active-pins.js';
 import { build, ISS, V2_LOG_KEY, RECEIPT_KEY, signSth, MTH, CONSISTENCY } from '../scripts/gen-v2-vectors.mjs';
 
 const DIR = new URL('./vectors/v2/test-profile/', import.meta.url);
@@ -152,8 +152,10 @@ test('testProfile refuses trust options and broken profiles', async () => {
 let issuerKey;
 before(() => {
   issuerKey = RECEIPT_KEY;
-  ACTIVE_PINS.bundle = { ...PINNED_KEY_BUNDLE, keys: [{ ...PROFILE.bundle.keys[0], key_id: RECEIPT.signature.key_id }] };
-  ACTIVE_PINS.logKeys = { log_id: PINNED_LOG_KEYS.log_id, keys: [{ key_id: RECEIPT.signature.key_id, public_key: issuerKey.b64, from_tree_size: 0, until_tree_size: null, shared_with_receipts: true }] };
+  _replaceActivePinsForTests({
+    bundle: { ...PINNED_KEY_BUNDLE, keys: [{ ...PROFILE.bundle.keys[0], key_id: RECEIPT.signature.key_id }] },
+    logKeys: { log_id: PINNED_LOG_KEYS.log_id, keys: [{ key_id: RECEIPT.signature.key_id, public_key: issuerKey.b64, from_tree_size: 0, until_tree_size: null, shared_with_receipts: true }] },
+  });
 });
 
 test('production: v1 pending + v2Lookup -> log_not_pinned, nothing sent to v2', async () => {
@@ -167,6 +169,23 @@ test('production: v1 pending + v2Lookup -> log_not_pinned, nothing sent to v2', 
   assert.match(r.errors.join(), /log_not_pinned: v2 lookup: tunnelmind-receipts-log-v2/);
   assert.ok(!calls.some((c) => c.includes('/v2/')));
   assert.equal(r.valid, false);
+});
+
+test('production: filled v2 pins + v2Lookup -> v2_preconditions_unmet, nothing sent to v2', async () => {
+  // The test v2 pins in the production role, keyed to the pinned bundle's
+  // key: everything a lookup needs, so only the precondition gate stops it.
+  const prev = _replaceActivePinsForTests({ v2: { production: {
+    ...PROFILE.v2, log_id: 'tunnelmind-receipts-log-v2',
+    statement_keys: [{ ...PROFILE.v2.statement_keys[0], key_id: RECEIPT.signature.key_id }],
+  } } });
+  try {
+    const calls = [];
+    const r = await verifyReceipt(RECEIPT, { v2Lookup: true, revocations: FEED, fetcher: testLogs({}, calls) });
+    assert.match(r.errors.join(), /v2_preconditions_unmet: v2 lookup: production v2 pins need landmarks, includedBy, d11Dating, d8Link, pinsNotSwappable first/);
+    assert.ok(calls.some((c) => c.includes('/v1/')), 'v1 was asked');
+    assert.deepEqual(calls.filter((c) => c.includes('/v2/')), [], 'no request to /v2/');
+    assert.notEqual(r.log.status, 'included');
+  } finally { _restoreActivePinsForTests(prev); }
 });
 
 // ── verify-log.mjs --statement (G5 check 2's two kept runs) ──────────────────

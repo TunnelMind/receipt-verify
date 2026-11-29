@@ -74,18 +74,22 @@ export const V2_PRODUCTION_LOG_ID = 'tunnelmind-receipts-log-v2';
  *    d11Dating   D11 layer 1: date a statement by its earliest covering
  *                head (the lookup checks that head, nothing uses its date)
  *    d8Link      D8 rules 2 and 3: the link statement at leaf 0, its keys
- *                checked equal to the pins, `log_not_pinned` for log n+1 */
-export const V2_PRODUCTION_PRECONDITIONS: Readonly<Record<'landmarks' | 'includedBy' | 'd11Dating' | 'd8Link', boolean>> = Object.freeze({
+ *                checked equal to the pins, `log_not_pinned` for log n+1
+ *    pinsNotSwappable  no in-process way to replace a pin: today
+ *                active-pins.ts has a test-only swap, reachable by a path
+ *                import (Fable round 2 on #10) */
+export const V2_PRODUCTION_PRECONDITIONS: Readonly<Record<'landmarks' | 'includedBy' | 'd11Dating' | 'd8Link' | 'pinsNotSwappable', boolean>> = Object.freeze({
   landmarks: false,
   includedBy: false,
   d11Dating: false,
   d8Link: false,
+  pinsNotSwappable: false,
 });
 
 /** null when production v2 pins may be used, else why not. */
 export function productionV2Refusal(pins: { log_keys: readonly unknown[]; statement_keys: readonly unknown[] }): string | null {
   if (pins.log_keys.length === 0 || pins.statement_keys.length === 0) {
-    return 'log_not_pinned: tunnelmind-receipts-log-v2 has no pinned keys in this release (ADR-052 G5 check 1 pins them)';
+    return `log_not_pinned: ${V2_PRODUCTION_LOG_ID} has no pinned keys in this release (ADR-052 G5 check 1 pins them)`;
   }
   const missing = Object.entries(V2_PRODUCTION_PRECONDITIONS).filter(([, v]) => !v).map(([k]) => k);
   return missing.length > 0 ? `v2_preconditions_unmet: production v2 pins need ${missing.join(', ')} first` : null;

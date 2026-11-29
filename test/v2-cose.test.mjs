@@ -14,7 +14,8 @@ import { acceptablePublicKey, canonicalPoint, smallOrder, scalarBelowL } from '.
 import { V2_PRODUCTION_PRECONDITIONS } from '../dist/index.js';
 import { productionV2Refusal } from '../dist/pinned-v2.js';
 import { decode as strictDecode } from '../dist/cbor.js';
-import { ACTIVE_PINS } from '../dist/active-pins.js';
+import { activePins, _replaceActivePinsForTests, _restoreActivePinsForTests } from '../dist/active-pins.js';
+import { parseStatementWith } from '../dist/statement.js';
 import {
   build, makeStatement, signReceipt, signSth, testKey, MTH, PATH,
   RECEIPT_KEY, V2_LOG_KEY, ISS, CTY,
@@ -396,8 +397,7 @@ test('staging: every check runs and passes, but valid is never true', async () =
   // The real staging payloads are private, so stand the test v2 pins in for
   // the staging role (internal hook, this process only) and verify a
   // statement that passes every check under them.
-  const saved = ACTIVE_PINS.v2.staging;
-  ACTIVE_PINS.v2.staging = PROFILE.v2;
+  const saved = _replaceActivePinsForTests({ v2: { staging: PROFILE.v2 } });
   try {
     const r = await verifyStatement(u8(STATEMENT), { log: 'staging', revocations: FEED, fetcher: entryFetcher([STATEMENT]) });
     assert.deepEqual(r.errors, []);
@@ -405,17 +405,16 @@ test('staging: every check runs and passes, but valid is never true', async () =
     assert.equal(r.profile, 'staging');
     assert.equal(r.valid, false, 'a caller reading only .valid cannot accept a staging proof');
     assert.match(r.warnings.join(), /valid is never true for staging/);
-  } finally { ACTIVE_PINS.v2.staging = saved; }
+  } finally { _restoreActivePinsForTests(saved); }
 });
 
 test('production: a filled pin set is refused while the preconditions are unmet', async () => {
-  const saved = ACTIVE_PINS.v2.production;
-  ACTIVE_PINS.v2.production = { ...PROFILE.v2, log_id: 'tunnelmind-receipts-log-v2' };
+  const saved = _replaceActivePinsForTests({ v2: { production: { ...PROFILE.v2, log_id: 'tunnelmind-receipts-log-v2' } } });
   try {
     const r = await verifyStatement(u8(STATEMENT), { revocations: FEED, fetcher: () => { throw new Error('must not fetch'); } });
-    assert.match(r.errors[0], /^v2_preconditions_unmet: production v2 pins need landmarks, includedBy, d11Dating, d8Link first/);
+    assert.match(r.errors[0], /^v2_preconditions_unmet: production v2 pins need landmarks, includedBy, d11Dating, d8Link, pinsNotSwappable first/);
     assert.equal(r.valid, false);
-  } finally { ACTIVE_PINS.v2.production = saved; }
+  } finally { _restoreActivePinsForTests(saved); }
 });
 
 test('attached payload that is not JCS of the receipt given', async () => {
@@ -440,14 +439,14 @@ test('re-encode checks catch what a laxer decoder lets through', () => {
   const alt = Buffer.concat([b.subarray(0, at), Buffer.from([0x5a, 0, 0, n >> 8, n & 0xff]), b.subarray(at + 3)]);
   assert.match(parseStatement(u8(alt)).reason, /non-minimal/); // the strict decoder refuses it itself
   const laxOuter = (x) => strictDecode(Buffer.from(x).equals(alt) ? u8(STATEMENT) : x);
-  assert.equal(parseStatement(u8(alt), laxOuter).reason, 'malformed_cose: statement does not re-encode to itself');
+  assert.equal(parseStatementWith(u8(alt), laxOuter).reason, 'malformed_cose: statement does not re-encode to itself');
   // Protected header: a non-minimal alg inside an otherwise canonical statement.
   const prot = Buffer.from(p.protectedBytes);
   const altProt = Buffer.concat([prot.subarray(0, 2), Buffer.from([0x38, 0x12]), prot.subarray(3)]); // -19 as 1-byte head
   const st2 = cborEncode({ tag: 18, value: [u8(altProt), new Map(), p.payload, p.signature] });
   assert.match(parseStatement(st2).reason, /protected header is not a map/);
   const laxInner = (x) => strictDecode(Buffer.from(x).equals(altProt) ? p.protectedBytes : x);
-  assert.equal(parseStatement(st2, laxInner).reason, 'malformed_cose: protected header does not re-encode to itself');
+  assert.equal(parseStatementWith(st2, laxInner).reason, 'malformed_cose: protected header does not re-encode to itself');
 });
 
 test('cbor keeps a leading BOM in text (63 EF BB BF -> "﻿")', () => {
@@ -484,9 +483,36 @@ test('production v2 pins stay empty until ADR-052\'s missing verifier features e
   const pinned = prod.log_keys.length > 0 || prod.statement_keys.length > 0;
   const ready = Object.values(V2_PRODUCTION_PRECONDITIONS).every((v) => v === true);
   assert.ok(!pinned || ready, 'a production v2 pin was added before the preconditions were met');
-  assert.deepEqual(Object.keys(V2_PRODUCTION_PRECONDITIONS).sort(), ['d11Dating', 'd8Link', 'includedBy', 'landmarks']);
+  assert.deepEqual(Object.keys(V2_PRODUCTION_PRECONDITIONS).sort(), ['d11Dating', 'd8Link', 'includedBy', 'landmarks', 'pinsNotSwappable']);
   // And at run time: a filled pin set is still refused while any flag is false.
   const filled = { log_keys: [{}], statement_keys: [{}] };
   if (!ready) assert.match(productionV2Refusal(filled), /^v2_preconditions_unmet: production v2 pins need /);
   assert.match(productionV2Refusal(prod), /^log_not_pinned/);
+});
+
+test('parseStatement takes one argument: a second (map index, a function) is ignored', () => {
+  const lax = () => ({ ok: true, value: new Map() });
+  for (const extra of [0, 1, lax]) {
+    const r = parseStatement(u8(STATEMENT), extra);
+    assert.equal(r.ok, true, String(extra));
+  }
+  const alt = Buffer.from(STATEMENT); alt[alt.length - 1] ^= 1; // still well formed
+  assert.deepEqual([u8(STATEMENT), u8(alt)].map(parseStatement).map((r) => r.ok), [true, true]);
+  assert.equal(parseStatement(u8(Buffer.from('d284', 'hex')), lax).ok, false);
+  assert.equal(parseStatement.length, 1);
+});
+
+test('active pins are deep-frozen and not reachable through the package exports', async () => {
+  const a = activePins();
+  for (const o of [a, a.bundle, a.bundle.keys, a.logKeys, a.v2, a.v2.production, a.v2.production.log_keys, a.v2.staging.log_keys[0]]) {
+    assert.ok(Object.isFrozen(o));
+  }
+  assert.throws(() => { a.v2.production = PROFILE.v2; }, TypeError);
+  assert.throws(() => { a.v2.staging.log_keys.push({}); }, TypeError);
+  // Self-reference by package name goes through "exports": only "." is.
+  await assert.rejects(import('@tunnelmindai/receipt-verify/dist/active-pins.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+  await assert.rejects(import('@tunnelmindai/receipt-verify/dist/statement.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+  const pkg = await import('@tunnelmindai/receipt-verify');
+  assert.equal(pkg.parseStatementWith, undefined);
+  assert.equal(pkg._replaceActivePinsForTests, undefined);
 });
