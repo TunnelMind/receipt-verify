@@ -28,7 +28,9 @@ export interface CborTagged { tag: number; value: CborValue }
 class CborError extends Error {}
 const fail = (m: string): never => { throw new CborError(m); };
 
-const utf8 = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM: keep a leading U+FEFF, so a text string decodes to exactly its
+// bytes and re-encodes to itself (the default would strip it).
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const utf8enc = new TextEncoder();
 
 export function isTagged(v: unknown): v is CborTagged {

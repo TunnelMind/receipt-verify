@@ -70,8 +70,12 @@
 // false (exit 1), as does a statement that is not one minimal, definite
 // COSE_Sign1 with an empty unprotected map. The proof may be v2's
 // (`inclusion_path`) or v1's (`audit_path`). --log-id makes the head's
-// signed log_id a check (`log_id` in the output). --statement-key adds
-// `statement_signature`: Ed25519 over the Sig_structure under that key.
+// signed log_id a check (`log_id` in the output). WITHOUT --statement-key
+// NO COSE signature and no header is checked: the run proves only that the
+// statement is in the log. --statement-key adds `statement_header` (exactly
+// ADR-052 D4's labels, alg -19, kid equal to the receipt's key_id) and
+// `statement_signature` (strict Ed25519 over the Sig_structure under that
+// key: S below L, canonical large-order R and A).
 // Output gains `payload_match` (attached), `payload_detached: true`
 // (information only), or `statement: false` (not a statement). Use the v2 log key document's key for --key
 // and the log_id you mean (staging: tunnelmind-log-v2-staging); a fetched
@@ -243,11 +247,43 @@ export function attachPayload(st, payload) {
 export function sigStructure(st, payload) {
   return Buffer.concat([Buffer.from([0x84, 0x6a]), Buffer.from('Signature1'), bstr(st.protected), Buffer.from([0x40]), bstr(payload)]);
 }
-function edVerifyRaw(publicKeyB64, sig, msg) {
+// A text or byte string with a minimal head (major 3 or 2) at b[i].
+function readStr(b, i, major) {
+  if (i >= b.length || (b[i] >> 5) !== major) return null;
+  const copy = Buffer.from(b); copy[i] = (copy[i] & 0x1f) | 0x40; // read as a bstr
+  return readBstr(copy, i);
+}
+/** The protected header ADR-052 D4 allows, exactly and minimally encoded:
+ *  {1: -19, 3: cty, 4: kid, 15: {1: iss, 2: sub}}, nothing else. Returns
+ *  { cty, kid, iss, sub } or null. */
+export function parseProtected(p) {
+  const td = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  try {
+    if (p.length < 4 || p[0] !== 0xa4 || p[1] !== 0x01 || p[2] !== 0x32 || p[3] !== 0x03) return null; // alg -19
+    const cty = readStr(p, 4, 3); if (!cty || p[cty.end] !== 0x04) return null;
+    const kid = readStr(p, cty.end + 1, 2); if (!kid || p[kid.end] !== 0x0f || p[kid.end + 1] !== 0xa2 || p[kid.end + 2] !== 0x01) return null;
+    const iss = readStr(p, kid.end + 3, 3); if (!iss || p[iss.end] !== 0x02) return null;
+    const sub = readStr(p, iss.end + 1, 3); if (!sub || sub.end !== p.length) return null;
+    return { cty: td.decode(cty.value), kid: td.decode(kid.value), iss: td.decode(iss.value), sub: td.decode(sub.value) };
+  } catch { return null; }
+}
+// Strict Ed25519 (ADR-052 D7), re-implemented: S below L, R and A canonical
+// (y < p) and not of small order, then node:crypto's cofactorless verify.
+const ED_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+const ED_P = (1n << 255n) - 19n;
+const ED_SMALL = ['0100000000000000000000000000000000000000000000000000000000000000',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a'];
+const leNum = (b) => BigInt('0x' + (Buffer.from(b).reverse().toString('hex') || '0'));
+const pointOk = (b) => { const m = Buffer.from(b); m[31] &= 0x7f; return leNum(m) < ED_P && !ED_SMALL.includes(m.toString('hex')); };
+export function edVerifyStrict(publicKeyB64, sig, msg) {
   try {
     if (!isB64(publicKeyB64)) return false;
     const raw = Buffer.from(publicKeyB64, 'base64');
-    if (raw.length !== 32) return false;
+    if (raw.length !== 32 || sig.length !== 64) return false;
+    if (!pointOk(raw) || !pointOk(sig.subarray(0, 32)) || !(leNum(sig.subarray(32)) < ED_L)) return false;
     const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
     return edVerify(null, msg, createPublicKey({ key: spki, format: 'der', type: 'spki' }), sig);
   } catch { return false; }
@@ -337,7 +373,7 @@ export function checkSthKey(sth, doc, receiptKeyB64) {
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
-const USAGE = 'usage: verify-log.mjs inclusion <proof.json> [sth.json] (--key <b64> | --log-keys <doc.json> --receipt-key=<b64>) --receipt <receipt.json> [--statement <file> [--log-id <id>] [--statement-key=<b64>]]'
+const USAGE = 'usage: verify-log.mjs inclusion <proof.json> [sth.json] (--key <b64> | --log-keys <doc.json> --receipt-key=<b64>) --receipt <receipt.json> [--statement <file> [--log-id <id>] [--statement-key=<b64>]] (no COSE signature or header is checked without --statement-key)'
   + ' | consistency <proof.json> <older_sth.json> <newer_sth.json> (--key <b64> | --log-keys <doc.json> --receipt-key=<b64>)'
   + ' | sth <sth.json> <public_key_b64> [--receipt-key=<b64> [--allow-shared]]'
   + ' | sth <sth.json> --log-keys <doc.json> --receipt-key=<b64> | handover <doc.json> --receipt-key=<b64>'
@@ -394,7 +430,11 @@ function main() {
       leaf = match ? leafHash(attachPayload(st, receiptBytes)) : null;
       extra = !st ? { statement: false } : st.payload === null ? { payload_detached: true } : { payload_match: match };
       if (values['statement-key'] !== undefined) {
-        extra.statement_signature = match && edVerifyRaw(values['statement-key'], st.signature, sigStructure(st, receiptBytes));
+        // Header first (D4 allow-list, alg -19, kid = the receipt's key_id),
+        // then the signature as strict Ed25519.
+        const h = st ? parseProtected(st.protected) : null;
+        extra.statement_header = !!h && h.kid === receipt?.signature?.key_id;
+        extra.statement_signature = match && extra.statement_header && edVerifyStrict(values['statement-key'], st.signature, sigStructure(st, receiptBytes));
       }
     }
     const path = (p.inclusion_path ?? p.audit_path ?? []).map(unhex);

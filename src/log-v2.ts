@@ -33,6 +33,23 @@ const hash = (v: unknown): Uint8Array | null => {
   for (let i = 0; i < 32; i++) out[i] = parseInt(v.slice(2 + i * 2, 4 + i * 2), 16);
   return out;
 };
+/** Strict RFC 3339 date-time (§5.6), upper-case T and Z, with every field
+ *  in range (Date.parse accepts other forms and rolls 02-30 into March).
+ *  Returns ms since epoch, or null. */
+export function parseRfc3339(v: unknown): number | null {
+  if (typeof v !== 'string') return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/.exec(v);
+  if (!m) return null;
+  const n = (i: number): number => Number(m[i]);
+  const [y, mo, d] = [n(1), n(2), n(3)];
+  if (mo < 1 || mo > 12 || n(4) > 23 || n(5) > 59 || n(6) > 59) return null;
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  if (d < 1 || d > days) return null;
+  if (m[8] !== 'Z' && (Number(m[10]) > 23 || Number(m[11]) > 59)) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 const key32 = (b64: unknown): Uint8Array | null => {
   try {
     if (typeof b64 !== 'string') return null;
@@ -89,7 +106,7 @@ export async function verifyV2Sth(sth: unknown, pins: V2LogPins): Promise<V2SthR
     if (!isStr(sig.key_id) || sth.key_id !== sig.key_id) return bad('sth_malformed: key_id must be in the signed body and equal signature.key_id');
     if (!isSize(sth.tree_size)) return bad('sth_malformed: tree_size');
     if (hash(sth.root_hash) === null) return bad('sth_malformed: root_hash is not 0x and 64 lowercase hex digits');
-    if (typeof sth.timestamp !== 'string' || !Number.isFinite(Date.parse(sth.timestamp))) return bad('sth_malformed: timestamp');
+    if (parseRfc3339(sth.timestamp) === null) return bad('sth_malformed: timestamp is not an RFC 3339 date-time');
     const pin = pins.log_keys.find((k) => k.key_id === sig.key_id);
     if (!pin) return bad(`unknown_log_key: ${sig.key_id} is not a pinned key of ${pins.log_id}`);
     if (pin.alg !== undefined && pin.alg !== 'Ed25519') return bad(`alg_mismatch: pinned key ${pin.key_id} is ${String(pin.alg)}`);
@@ -105,7 +122,7 @@ export async function verifyV2Sth(sth: unknown, pins: V2LogPins): Promise<V2SthR
     void _s;
     const ok = await verifyStrict(pub, sigBytes, canonicalizeBytes(body as JsonValue));
     if (!ok) return bad('sth_signature_invalid');
-    return { ok: true, errors: [], key_id: sig.key_id, tree_size: sth.tree_size, timestamp: sth.timestamp };
+    return { ok: true, errors: [], key_id: sig.key_id, tree_size: sth.tree_size, timestamp: sth.timestamp as string };
   } catch (e) {
     return bad(`sth_malformed: ${(e as Error).message}`);
   }
@@ -167,7 +184,9 @@ export async function verifyV2Earliest(
   const e = await verifyV2Sth(earliest, pins);
   if (!e.ok) return `earliest head: ${e.errors[0]}`;
   const eh = earliest as V2SignedTreeHead;
-  if (!(eh.tree_size > leafIndex) || eh.tree_size > newer.tree_size) return 'earliest head: its size does not cover the entry or is above the newest';
+  if (!(eh.tree_size > leafIndex)) return 'earliest head: its size does not cover the entry';
+  if (eh.tree_size > newer.tree_size) return 'earliest head: its size is above the newest head\'s';
+  if ((parseRfc3339(eh.timestamp) as number) > (parseRfc3339(newer.timestamp) as number)) return 'earliest head: it is dated after the newest head';
   if (!isObj(consistency) || consistency.first !== eh.tree_size || consistency.second !== newer.tree_size || !Array.isArray(consistency.proof)) {
     return 'earliest head: consistency proof is missing or for other sizes';
   }

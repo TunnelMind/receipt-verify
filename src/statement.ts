@@ -59,12 +59,18 @@ export interface ParsedStatement {
 }
 
 /** P1. Decode and shape-check one statement; `payload` is null when
- *  detached. Returns the reason on refusal. */
-export function parseStatement(bytes: Uint8Array): { ok: true; st: ParsedStatement } | { ok: false; reason: string } {
+ *  detached. Returns the reason on refusal. `decodeFn` is for tests only:
+ *  the strict decoder already refuses every non-deterministic form it knows,
+ *  so the two re-encode checks below are a second guard, and a test passes
+ *  a laxer decoder to show that they catch what it lets through. */
+export function parseStatement(
+  bytes: Uint8Array,
+  decodeFn: typeof decode = decode,
+): { ok: true; st: ParsedStatement } | { ok: false; reason: string } {
   const no = (r: string) => ({ ok: false as const, reason: `malformed_cose: ${r}` });
   if (!(bytes instanceof Uint8Array)) return no('not bytes');
   if (bytes.length > MAX_STATEMENT_BYTES) return no(`over ${MAX_STATEMENT_BYTES} bytes`);
-  const d = decode(bytes);
+  const d = decodeFn(bytes);
   if (!d.ok) return no(d.reason);
   const t = d.value;
   if (!isTagged(t) || t.tag !== COSE_SIGN1_TAG) return no('not tag 18 (COSE_Sign1)');
@@ -77,7 +83,7 @@ export function parseStatement(bytes: Uint8Array): { ok: true; st: ParsedStateme
   // D3 round 1 L1: the whole statement re-encodes to itself (decode already
   // refuses non-minimal heads; this pins the rest of the form).
   if (!equalBytes(encode(t), bytes)) return no('statement does not re-encode to itself');
-  const ph = decode(protectedBytes);
+  const ph = decodeFn(protectedBytes);
   if (!ph.ok || !(ph.value instanceof Map)) return no('protected header is not a map');
   if (!equalBytes(encode(ph.value), protectedBytes)) return no('protected header does not re-encode to itself');
   return { ok: true, st: { protectedBytes, header: ph.value, payload, signature } };
@@ -166,6 +172,13 @@ async function checkSigned(input: StatementCheckInput, out: StatementCheck): Pro
     return;
   }
   out.statement = withPayload(st, payload);
+  // The size cap holds for the attached form too: a detached statement plus
+  // the receipt put back is the leaf, and the log refuses one over the cap.
+  if (out.statement.length > MAX_STATEMENT_BYTES) {
+    out.errors.push(`malformed_cose: over ${MAX_STATEMENT_BYTES} bytes with the payload attached`);
+    delete out.statement;
+    return;
+  }
   const hr = readHeader(st.header);
   if (!hr.ok) { out.errors.push(hr.reason); return; }
   const h = hr.h;
