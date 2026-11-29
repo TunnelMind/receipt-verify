@@ -367,6 +367,19 @@ weather-only **staging** log at `https://data.tunnelmind.ai/v2/log`
 `log_not_pinned` before anything is fetched. ADR-052 gate G5 check 1 is the
 release that pins it.
 
+**`valid` is true only for production.** A staging (`log: 'staging'`) or
+test (`testProfile`) run reports every check's result in `errors` and
+`log.status`, with `valid: false` and `profile` set, so a caller that reads
+only `valid` can never accept a staging or test proof. As production is
+unpinned, no v2 result is `valid: true` in this release.
+
+**Precondition of the G5 check-1 pin PR.** This release has no landmarks,
+no `includedBy` on v2, no D11 dating and no D8 link. The production v2 pins
+stay empty until all four are built: `V2_PRODUCTION_PRECONDITIONS` records
+each as `false`, a production pin set is refused at run time while any is
+false (`v2_preconditions_unmet`), and a test fails if a production pin is
+added first.
+
 A v2 leaf is one COSE_Sign1 **Signed Statement** (CBOR tag 18) whose payload
 is the JCS bytes of the receipt; `leaf = SHA-256(0x00 || statement)`.
 
@@ -376,7 +389,7 @@ import { verifyStatement } from '@tunnelmindai/receipt-verify';
 // bytes: the statement (Uint8Array). For a detached one (as public reads
 // serve it), pass the receipt it was made from as `receipt`.
 const r = await verifyStatement(bytes, { log: 'staging' });
-// r.valid, r.errors, r.profile ('production' | 'staging' | 'test'),
+// r.valid (false for staging), r.errors, r.profile ('production' | 'staging' | 'test'),
 // r.iss, r.sub, r.kid, r.statement_id, r.leaf_hash,
 // r.log: { status, log_id, tree_size, leaf_index, log_key_id, sth_timestamp }
 ```
@@ -468,6 +481,11 @@ production v2 log has no published key yet). Take the key from the v2 log's
 key document and compare it with the key this repository pins
 (`src/pinned-v2.ts`): a fetched key document is not a pin. The receipt must
 be the statement's payload (`inclusion` is false, exit 1, when it is not).
+**Without `--statement-key` no COSE signature and no header is checked**:
+the run shows only that the statement is in the log. With it, the output
+adds `statement_header` (exactly D4's labels, `alg` -19, `kid` equal to
+the receipt's `key_id`) and `statement_signature` (strict Ed25519: S below
+L, canonical large-order R and A).
 This is the script in the public `TunnelMind/receipt-verify` repository.
 
 `proof.json` / `sth.json` are exactly the `data` objects returned by

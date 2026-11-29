@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { verifyReceipt, canonicalizeBytes, PINNED_KEY_BUNDLE, PINNED_LOG_KEYS } from '../dist/index.js';
 import { ACTIVE_PINS } from '../dist/active-pins.js';
-import { build, ISS, V2_LOG_KEY, RECEIPT_KEY } from '../scripts/gen-v2-vectors.mjs';
+import { build, ISS, V2_LOG_KEY, RECEIPT_KEY, signSth, MTH, CONSISTENCY } from '../scripts/gen-v2-vectors.mjs';
 
 const DIR = new URL('./vectors/v2/test-profile/', import.meta.url);
 const load = (f) => JSON.parse(readFileSync(new URL(f, DIR)));
@@ -111,6 +111,17 @@ test('tamper: lookup answers that must fail', async () => {
   // A broken earliest head or consistency proof.
   const cp = { ...d.consistency, proof: [...d.consistency.proof].reverse() };
   assert.match((await run(RECEIPT, variant({ consistency: cp }))).errors.join(), /earliest head: consistency/);
+  // An earliest head that does not cover the entry (size 4 <= index 4),
+  // and one dated after the newest head, each correctly signed.
+  const stmt = Buffer.from(load('statement.json').statement, 'base64');
+  const lh = (x) => createHash('sha256').update(Buffer.concat([Buffer.from([0]), x])).digest();
+  const D = [0, 1, 2, 3].map((i) => lh(Buffer.from(`test v2 leaf ${i}`)));
+  D.push(lh(stmt), lh(Buffer.from('test v2 leaf 5')), lh(Buffer.from('test v2 leaf 6')));
+  const e4 = signSth({ tree_size: 4, root: MTH(D.slice(0, 4)), timestamp: '2026-11-29T00:00:01.000Z' });
+  const c4 = { first: 4, second: 7, proof: CONSISTENCY(4, D).map((h) => '0x' + h.toString('hex')) };
+  assert.match((await run(RECEIPT, variant({ earliest_sth: e4, consistency: c4 }))).errors.join(), /earliest head: its size does not cover the entry/);
+  const eLate = signSth({ tree_size: 5, root: MTH(D.slice(0, 5)), timestamp: '2026-11-30T00:00:00.000Z' });
+  assert.match((await run(RECEIPT, variant({ earliest_sth: eLate }))).errors.join(), /earliest head: it is dated after the newest head/);
   // A statement field that is not canonical base64.
   assert.match((await run(RECEIPT, variant({ statement: 'not base64!' }))).errors.join(), /canonical standard base64/);
 });
@@ -170,7 +181,7 @@ const f = (n) => new URL(n, DIR).pathname;
 test('cli: statement + receipt + v2 log key -> exit 0, inclusion and sth_signature true', () => {
   const r = cli('inclusion', f('lookup-200.json'), '--key', V2_LOG_KEY.b64, '--receipt', f('receipt.json'),
     '--statement', f('statement.json'), '--log-id', 'tunnelmind-receipts-log-test-v2', `--statement-key=${RECEIPT_KEY.b64}`);
-  assert.deepEqual(r, { status: 0, out: { inclusion: true, sth_signature: true, payload_match: true, statement_signature: true, log_id: true } });
+  assert.deepEqual(r, { status: 0, out: { inclusion: true, sth_signature: true, payload_match: true, statement_header: true, statement_signature: true, log_id: true } });
   // The detached statement from the lookup answer works the same way.
   const d = cli('inclusion', f('lookup-200.json'), '--key', V2_LOG_KEY.b64, '--receipt', f('receipt.json'), '--statement', f('lookup-200.json'));
   assert.deepEqual(d, { status: 0, out: { inclusion: true, sth_signature: true, payload_detached: true } });
@@ -194,6 +205,20 @@ test('cli: wrong log key, wrong log id, wrong statement key -> exit 1', () => {
   assert.deepEqual([l.status, l.out.log_id], [1, false]);
   const s = cli('inclusion', ...base, '--key', V2_LOG_KEY.b64, `--statement-key=${V2_LOG_KEY.b64}`);
   assert.deepEqual([s.status, s.out.statement_signature], [1, false]);
+  // A forgery node:crypto alone accepts (small-order key, sig = B || 1) is
+  // refused by the CLI's strict verifier.
+  const tmp = mkdtempSync(join(tmpdir(), 'rv-v2-'));
+  const st = Buffer.from(load('statement.json').statement, 'base64');
+  const forged = Buffer.concat([st.subarray(0, st.length - 64), Buffer.from('5866666666666666666666666666666666666666666666666666666666666666', 'hex'), Buffer.from([1]), Buffer.alloc(31)]);
+  writeFileSync(join(tmp, 'forged.cose'), forged);
+  const identity = Buffer.concat([Buffer.from([1]), Buffer.alloc(31)]).toString('base64');
+  const fz = cli('inclusion', f('lookup-200.json'), '--key', V2_LOG_KEY.b64, '--receipt', f('receipt.json'), '--statement', join(tmp, 'forged.cose'), `--statement-key=${identity}`);
+  assert.deepEqual([fz.status, fz.out.statement_header, fz.out.statement_signature], [1, true, false]);
+  // A header outside D4's allow-list (alg -8) fails statement_header.
+  const algBad = Buffer.from(st); algBad[algBad.indexOf(Buffer.from([0xa4, 0x01, 0x32])) + 2] = 0x27;
+  writeFileSync(join(tmp, 'alg.cose'), algBad);
+  const ab = cli('inclusion', f('lookup-200.json'), '--key', V2_LOG_KEY.b64, '--receipt', f('receipt.json'), '--statement', join(tmp, 'alg.cose'), `--statement-key=${RECEIPT_KEY.b64}`);
+  assert.deepEqual([ab.status, ab.out.statement_header, ab.out.statement_signature], [1, false, false]);
   // Not a statement at all.
   const j = cli('inclusion', f('lookup-200.json'), '--key', V2_LOG_KEY.b64, '--receipt', f('receipt.json'), '--statement', f('receipt.json'));
   assert.deepEqual([j.status, j.out.statement, j.out.inclusion], [1, false, false]);
