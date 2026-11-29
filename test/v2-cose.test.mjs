@@ -116,7 +116,7 @@ test('strict Ed25519: the helpers, directly', () => {
   assert.equal(acceptablePublicKey(le(P + 1n)), false);
 });
 
-test('strict Ed25519: forgeries the platform ACCEPTS are refused', async () => {
+test('strict Ed25519: forgeries a platform may accept are refused', async () => {
   const msg = new TextEncoder().encode('any message at all');
   const ID = le(1n);
   // Each vector passes the platform's own verify, so each refusal below is
@@ -133,10 +133,22 @@ test('strict Ed25519: forgeries the platform ACCEPTS are refused', async () => {
   // A real key with R = identity: S = k * a mod L satisfies the equation.
   const A = u8(RECEIPT_KEY.pub);
   cases.push(['small-order R, real A', A, cat(ID, le((kOf(ID, A, msg) * scalarOf('test receipt key')) % L))]);
+  // Node 20/22 (OpenSSL 3.0) accept all four; newer OpenSSL refuses some.
+  // Where the platform accepts one, strict must refuse it; and under a
+  // platform verify that accepts everything, strict must refuse all four,
+  // so the refusal never depends on which OpenSSL is underneath.
+  let accepted = 0;
   for (const [name, pub, sig] of cases) {
-    assert.equal(await platform(pub, sig, msg), true, `${name}: the platform accepts it`);
+    if (await platform(pub, sig, msg)) accepted += 1;
     assert.equal(await verifyEd25519Strict(pub, sig, msg), false, `${name}: strict refuses it`);
   }
+  const subtle = globalThis.crypto.subtle;
+  const real = subtle.verify;
+  subtle.verify = async () => true;
+  try {
+    for (const [name, pub, sig] of cases) assert.equal(await verifyEd25519Strict(pub, sig, msg), false, `${name}: strict refuses it on a lax platform`);
+  } finally { subtle.verify = real; }
+  if (Number(process.versions.node.split('.')[0]) <= 22) assert.equal(accepted, cases.length, 'OpenSSL 3.0 accepts every one of these forgeries');
   // S + L and a non-canonical R: the platform (OpenSSL / BoringSSL) refuses
   // these itself; the helper tests above pin the strict checks for a
   // platform that would not.
