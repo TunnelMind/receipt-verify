@@ -1,3 +1,8 @@
+> [!WARNING]
+> **Archived 2026-12-12.** This repository is read-only. The live source of `@tunnelmindai/receipt-verify` is [`packages/receipt-verify` in TunnelMind/tm-oss](https://github.com/TunnelMind/tm-oss/tree/main/packages/receipt-verify). Published versions 1.0.0–3.0.0 were built from this repository and stay readable here.
+>
+> **Known issue in this copy:** `scripts/verify-log.mjs` canonicalises with `JSON.stringify`, so a non-finite number (for example `1e999`) is serialised as `null` and can match a signed `null`. It is fixed in tm-oss ([TunnelMind/tm-oss#32](https://github.com/TunnelMind/tm-oss/pull/32)). Use the tm-oss copy.
+
 # @tunnelmindai/receipt-verify
 
 > **Part of TunnelMind — a research house. Facts, not verdicts.**
